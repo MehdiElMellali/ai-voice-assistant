@@ -4,10 +4,11 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import FastAPI, UploadFile, File, Body
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse  # <- add this
+from fastapi.responses import FileResponse
 import whisper
 import requests
 import edge_tts
+import subprocess
 
 app = FastAPI()
 
@@ -18,7 +19,7 @@ app.add_middleware(
     allow_headers=["*"]
 )
 
-MODEL = "llama3"
+MODEL = "llama3"  # default
 OLLAMA_URL = "http://localhost:11434/api/generate"
 VOICE = "en-US-AriaNeural"
 
@@ -39,7 +40,7 @@ executor = ThreadPoolExecutor()
 # -----------------------------
 @app.post("/transcribe")
 async def transcribe(file: UploadFile = File(...)):
-    print("🟢 /transcribe called")  # debug
+    print("🟢 /transcribe called")
     audio_path = f"temp_{file.filename}"
     with open(audio_path, "wb") as f:
         f.write(await file.read())
@@ -89,6 +90,28 @@ async def speak_text(payload: dict = Body(...)):
     tts = edge_tts.Communicate(text, VOICE)
     await tts.save("reply.mp3")
     print("✅ TTS saved as reply.mp3")
-    
-    # Return the actual file so frontend can play it
     return FileResponse("reply.mp3", media_type="audio/mpeg")
+
+# -----------------------------
+# List Ollama models using `ollama list`
+# -----------------------------
+def get_ollama_models():
+    try:
+        result = subprocess.run(["ollama", "list"], capture_output=True, text=True)
+        output = result.stdout.strip().splitlines()
+        if not output:
+            return []
+        # skip header if present
+        if "name" in output[0].lower():
+            output = output[1:]
+        models = [line.split()[0] for line in output if line]
+        print(f"🟢 Available Ollama models: {models}")
+        return models
+    except Exception as e:
+        print(f"❌ Error running `ollama list`: {e}")
+        return []
+
+@app.get("/models")
+async def list_models():
+    models = get_ollama_models()
+    return {"models": models}
