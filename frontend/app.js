@@ -3,71 +3,109 @@ const { createApp, ref, onMounted } = Vue;
 createApp({
   setup() {
     const recording = ref(false);
-    const userText = ref("");
-    const aiText = ref("");
-    const audioUrl = ref(null);
     const status = ref("Idle");
-
-    // Dynamic Ollama model selection
-    const availableModels = ref([]);
-    const selectedModel = ref("");
-
-    let mediaRecorder;
+    const audioUrl = ref(null);
+    const history = ref([]);
+    const mediaRecorder = ref(null);
     let chunks = [];
 
-    // Fetch available Ollama models
-    onMounted(async () => {
+    // REAL audio element reference (for <audio ...> in HTML)
+    const audioElement = ref(null);
+
+    // Separate Audio() player (for autoplay)
+    const audioPlayer = ref(null);
+
+    const availableModels = ref([]);
+    const selectedModel = ref("llama3");
+
+    const availableVoices = ref([
+      "ar-SA-HamedNeural",
+      "ar-SA-ZariyahNeural",
+      "ar-SA-SaraNeural",
+      "en-US-AriaNeural",
+      "en-US-GuyNeural"
+    ]);
+
+    const selectedVoice = ref("en-US-AriaNeural");
+
+    // Load installed models from backend
+    const fetchModels = async () => {
       try {
         const res = await axios.get("http://127.0.0.1:8000/models");
         availableModels.value = res.data.models;
-        if (availableModels.value.length > 0) {
-          selectedModel.value = availableModels.value[0]; // default first model
+        if (availableModels.value.length) {
+          selectedModel.value = availableModels.value[0];
         }
       } catch (err) {
         console.error("Error fetching models:", err);
       }
-    });
+    };
+
+    // Stop current audio playback (works for both Audio() and <audio>)
+    const stopAudio = () => {
+  if (audioPlayer.value) {
+    audioPlayer.value.pause();
+    audioPlayer.value.currentTime = 0;
+    audioPlayer.value = null;
+  }
+  if (audioUrl.value) {
+    URL.revokeObjectURL(audioUrl.value); // free memory
+    audioUrl.value = null;               // remove audio from UI
+  }
+  status.value = "Idle";
+};
 
     const startRecording = async () => {
+      stopAudio(); // stop existing audio first
+
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaRecorder = new MediaRecorder(stream);
-
+      mediaRecorder.value = new MediaRecorder(stream);
       chunks = [];
-      mediaRecorder.ondataavailable = e => chunks.push(e.data);
 
-      mediaRecorder.onstop = async () => {
+      mediaRecorder.value.ondataavailable = e => chunks.push(e.data);
+
+      mediaRecorder.value.onstop = async () => {
         status.value = "Transcribing...";
         const blob = new Blob(chunks, { type: "audio/wav" });
         const formData = new FormData();
         formData.append("file", blob, "voice.wav");
 
         try {
-          // Transcribe
+          // Whisper transcription
           const res = await axios.post("http://127.0.0.1:8000/transcribe", formData);
-          userText.value = res.data.text;
+          const userText = res.data.text;
+          history.value.push({ type: "user", text: userText });
 
-          // Ask AI
           status.value = "Thinking...";
+          // LLM reply
           const answer = await axios.post("http://127.0.0.1:8000/ask", {
-            prompt: userText.value,
+            prompt: userText,
             model: selectedModel.value
           });
-          aiText.value = answer.data.answer;
+          const aiText = answer.data.answer;
+          history.value.push({ type: "ai", text: aiText });
+
+          status.value = "Generating voice...";
 
           // TTS
-          status.value = "Generating voice...";
           const speech = await axios.post(
             "http://127.0.0.1:8000/speak",
-            { text: aiText.value },
+            { text: aiText, voice: selectedVoice.value },
             { responseType: "blob" }
           );
+
+          stopAudio(); // stop previous audio
+
+          // Create playable audio URL
           audioUrl.value = URL.createObjectURL(speech.data);
 
-          // Play audio
-          status.value = "Playing...";
-          const audio = new Audio(audioUrl.value);
-          audio.play();
-          audio.onended = () => { status.value = "Idle"; }
+          // Auto-play using JS Audio()
+          audioPlayer.value = new Audio(audioUrl.value);
+          audioPlayer.value.play();
+
+          audioPlayer.value.onended = () => {
+            status.value = "Idle";
+          };
 
         } catch (err) {
           console.error("Error during processing:", err);
@@ -75,48 +113,30 @@ createApp({
         }
       };
 
-      mediaRecorder.start();
+      mediaRecorder.value.start();
       recording.value = true;
       status.value = "Listening...";
     };
 
     const stopRecording = () => {
-      if(mediaRecorder && mediaRecorder.state === "recording") {
-        mediaRecorder.stop();
+      if (mediaRecorder.value && mediaRecorder.value.state === "recording") {
+        mediaRecorder.value.stop();
         recording.value = false;
       }
     };
 
+    onMounted(() => {
+      fetchModels();
+
+      // Link <audio> element once page loads
+      audioElement.value = document.querySelector("audio");
+    });
+
     return {
-      recording, userText, aiText, audioUrl, status,
+      recording, status, audioUrl, history,
+      startRecording, stopRecording, stopAudio,
       availableModels, selectedModel,
-      startRecording, stopRecording
+      availableVoices, selectedVoice
     };
-  },
-
-  template: `
-    <div class="container">
-      <h2>🎙️ AI Voice Assistant</h2>
-      <p>Status: {{ status }}</p>
-
-      <!-- Model selector -->
-      <label for="modelSelect">Select Model:</label>
-      <select v-model="selectedModel" id="modelSelect">
-        <option v-for="model in availableModels" :key="model" :value="model">{{ model }}</option>
-      </select>
-
-      <button v-if="!recording" @click="startRecording">🎤 Start Recording</button>
-      <button v-if="recording" @click="stopRecording" class="red">⏹ Stop</button>
-
-      <div class="user-text" v-if="userText">
-        <strong>You:</strong><br>{{ userText }}
-      </div>
-
-      <div class="response-box" v-if="aiText">
-        <strong>AI:</strong><br>{{ aiText }}
-      </div>
-
-      <audio v-if="audioUrl" :src="audioUrl" controls autoplay></audio>
-    </div>
-  `
+  }
 }).mount("#app");

@@ -8,7 +8,6 @@ from fastapi.responses import FileResponse
 import whisper
 import requests
 import edge_tts
-import subprocess
 
 app = FastAPI()
 
@@ -19,9 +18,7 @@ app.add_middleware(
     allow_headers=["*"]
 )
 
-MODEL = "llama3"  # default
 OLLAMA_URL = "http://localhost:11434/api/generate"
-VOICE = "en-US-AriaNeural"
 
 # -----------------------------
 # Whisper Model
@@ -65,10 +62,11 @@ async def transcribe(file: UploadFile = File(...)):
 @app.post("/ask")
 async def ask_ai(payload: dict = Body(...)):
     prompt = payload.get("prompt", "")
-    print(f"🟢 /ask called with prompt: {prompt}")
+    model = payload.get("model", "llama3")  # fallback
+    print(f"🟢 /ask called with prompt: {prompt} and model: {model}")
 
     try:
-        response = requests.post(OLLAMA_URL, json={"model": MODEL, "prompt": prompt}, stream=True)
+        response = requests.post(OLLAMA_URL, json={"model": model, "prompt": prompt}, stream=True)
         full_answer = ""
         for line in response.iter_lines():
             if line:
@@ -87,31 +85,30 @@ async def ask_ai(payload: dict = Body(...)):
 @app.post("/speak")
 async def speak_text(payload: dict = Body(...)):
     text = payload.get("text", "")
-    tts = edge_tts.Communicate(text, VOICE)
-    await tts.save("reply.mp3")
-    print("✅ TTS saved as reply.mp3")
-    return FileResponse("reply.mp3", media_type="audio/mpeg")
+    voice = payload.get("voice", "en-US-AriaNeural")
+    print(f"🟢 /speak called with voice: {voice}")
 
-# -----------------------------
-# List Ollama models using `ollama list`
-# -----------------------------
-def get_ollama_models():
     try:
-        result = subprocess.run(["ollama", "list"], capture_output=True, text=True)
-        output = result.stdout.strip().splitlines()
-        if not output:
-            return []
-        # skip header if present
-        if "name" in output[0].lower():
-            output = output[1:]
-        models = [line.split()[0] for line in output if line]
-        print(f"🟢 Available Ollama models: {models}")
-        return models
+        tts = edge_tts.Communicate(text, voice)
+        await tts.save("reply.mp3")
+        print("✅ TTS saved as reply.mp3")
+        return FileResponse("reply.mp3", media_type="audio/mpeg")
     except Exception as e:
-        print(f"❌ Error running `ollama list`: {e}")
-        return []
+        print(f"❌ Error in /speak: {e}")
+        return {"error": str(e)}
 
+# -----------------------------
+# Get Installed Ollama Models
+# -----------------------------
 @app.get("/models")
 async def list_models():
-    models = get_ollama_models()
-    return {"models": models}
+    try:
+        # Use `ollama list` CLI instead of HTTP
+        stream = os.popen("ollama list")
+        output = stream.read()
+        model_names = [line.split()[0] for line in output.splitlines() if line.strip()]
+        print(f"🟢 Available models: {model_names}")
+        return {"models": model_names}
+    except Exception as e:
+        print(f"❌ Error fetching models: {e}")
+        return {"models": []}
