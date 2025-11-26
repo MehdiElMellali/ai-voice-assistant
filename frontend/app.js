@@ -9,10 +9,7 @@ createApp({
     const mediaRecorder = ref(null);
     let chunks = [];
 
-    // REAL audio element reference (for <audio ...> in HTML)
-    const audioElement = ref(null);
-
-    // Separate Audio() player (for autoplay)
+    // Separate Audio() player for autoplay
     const audioPlayer = ref(null);
 
     const availableModels = ref([]);
@@ -25,35 +22,27 @@ createApp({
       "en-US-AriaNeural",
       "en-US-GuyNeural"
     ]);
-
     const selectedVoice = ref("en-US-AriaNeural");
 
-    // Load installed models from backend
     const fetchModels = async () => {
       try {
         const res = await axios.get("http://127.0.0.1:8000/models");
         availableModels.value = res.data.models;
-        if (availableModels.value.length) {
-          selectedModel.value = availableModels.value[0];
-        }
+        if (availableModels.value.length) selectedModel.value = availableModels.value[0];
       } catch (err) {
         console.error("Error fetching models:", err);
       }
     };
 
-    // Stop current audio playback (works for both Audio() and <audio>)
+    // Stop current audio playback but keep the audioUrl
     const stopAudio = () => {
-  if (audioPlayer.value) {
-    audioPlayer.value.pause();
-    audioPlayer.value.currentTime = 0;
-    audioPlayer.value = null;
-  }
-  if (audioUrl.value) {
-    URL.revokeObjectURL(audioUrl.value); // free memory
-    audioUrl.value = null;               // remove audio from UI
-  }
-  status.value = "Idle";
-};
+      if (audioPlayer.value) {
+        audioPlayer.value.pause();
+        audioPlayer.value.currentTime = 0;
+        audioPlayer.value = null;
+        status.value = "Idle";
+      }
+    };
 
     const startRecording = async () => {
       stopAudio(); // stop existing audio first
@@ -71,13 +60,13 @@ createApp({
         formData.append("file", blob, "voice.wav");
 
         try {
-          // Whisper transcription
+          // Transcribe
           const res = await axios.post("http://127.0.0.1:8000/transcribe", formData);
           const userText = res.data.text;
           history.value.push({ type: "user", text: userText });
 
           status.value = "Thinking...";
-          // LLM reply
+          // Ask LLM
           const answer = await axios.post("http://127.0.0.1:8000/ask", {
             prompt: userText,
             model: selectedModel.value
@@ -86,26 +75,21 @@ createApp({
           history.value.push({ type: "ai", text: aiText });
 
           status.value = "Generating voice...";
-
-          // TTS
           const speech = await axios.post(
             "http://127.0.0.1:8000/speak",
             { text: aiText, voice: selectedVoice.value },
             { responseType: "blob" }
           );
 
-          stopAudio(); // stop previous audio
+          stopAudio(); // stop previous playback if any
 
-          // Create playable audio URL
+          // Keep URL so user can replay later
           audioUrl.value = URL.createObjectURL(speech.data);
 
-          // Auto-play using JS Audio()
           audioPlayer.value = new Audio(audioUrl.value);
           audioPlayer.value.play();
 
-          audioPlayer.value.onended = () => {
-            status.value = "Idle";
-          };
+          audioPlayer.value.onended = () => { status.value = "Idle"; };
 
         } catch (err) {
           console.error("Error during processing:", err);
@@ -127,9 +111,6 @@ createApp({
 
     onMounted(() => {
       fetchModels();
-
-      // Link <audio> element once page loads
-      audioElement.value = document.querySelector("audio");
     });
 
     return {
